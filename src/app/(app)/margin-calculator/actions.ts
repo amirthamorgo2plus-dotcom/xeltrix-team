@@ -35,14 +35,17 @@ export async function parsePdfInvoice(fd: FormData): Promise<{ rows: ParsedRow[]
     // Drop page-break artifacts like "POWERED BY 2"
     region = region.replace(/POWERED BY\s*\d*/gi, " ");
 
-    // Each row: <rownum> <NAME> [<HSN/SAC>] <qty> [unit] <rate> [<CGST%> <SGST%>] <amount>
-    //   - HSN/SAC is an optional 4-8 digit code (present on GST quotes)
-    //   - qty may be "1" or "1.00"; unit is an optional word (Nos, pac, ltr…)
-    //   - rate/amount are money (e.g. 3,250.00); CGST%/SGST% (e.g. "9% 9%")
-    //     sit between rate and amount on GST quotes and are skipped
+    // Each row: <rownum> <NAME> [<HSN/SAC>] <qty> [unit] <rate> [<tax%>...] <amount>
+    //   - HSN/SAC is an optional 4-8 digit code (present on GST quotes); some
+    //     templates wrap its last digit, so it comes out as "3402209 0"
+    //   - qty may be "1", "1.00" or "10,000.00"; unit is an optional word (Nos, pac, ltr…)
+    //   - rate/amount are money (e.g. 3,250.00); tax percentages sit between
+    //     rate and amount on GST quotes and are skipped: two in-state
+    //     (CGST SGST, "9% 9%"), one out-of-state (IGST, "18%"); some
+    //     templates print each tax's amount after its % ("9% 29.25")
     //   - the NAME may contain digits (e.g. R-DUST BIN 120L, CAN-2L)
     const rowRe =
-      /(\d{1,3})\s+(.+?)\s+(?:\d{4,8}\s+)?(\d+(?:\.\d{1,2})?)\s+(?:([A-Za-z]+)\s+)?([\d,]+\.\d{2})\s+(?:\d+(?:\.\d+)?%\s+\d+(?:\.\d+)?%\s+)?([\d,]+\.\d{2})/g;
+      /(\d{1,3})\s+(.+?)\s+(?:\d{4,8}(?:\s\d{1,2})?\s+)?(\d[\d,]*(?:\.\d{1,2})?)\s+(?:([A-Za-z]+)\s+)?([\d,]+\.\d{2})\s+(?:\d+(?:\.\d+)?%\s+(?:[\d,]+\.\d{2}\s+)?)*([\d,]+\.\d{2})/g;
     const rows: ParsedRow[] = [];
     let mm: RegExpExecArray | null;
     while ((mm = rowRe.exec(region)) !== null) {
