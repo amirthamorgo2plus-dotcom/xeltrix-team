@@ -26,6 +26,30 @@ function itemCategory(name: string): "traded" | "manufactured" | "default" {
   return "default";
 }
 
+// Comparable form of a product name: "X- TOILET CLEANER 1 L" and
+// "x-toilet cleaner 1L" both become "XTOILETCLEANER1L".
+function normName(s: string): string {
+  return s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+// The catalog product a PDF row names. Zoho prints the item name followed by
+// its description, so after an exact match fall back to the longest catalog
+// name the row starts with, as a whole word ("X-HAND WASH 1L" must not claim
+// a row for "X-HAND WASH 1L PINK" when that product exists too).
+function matchTemplate(rowName: string, templates: Template[]): Template | null {
+  const row = normName(rowName);
+  const exact = templates.find((t) => normName(t.name) === row);
+  if (exact) return exact;
+  const spaced = rowName.toUpperCase().replace(/\s+/g, " ").trim();
+  let best: Template | null = null;
+  for (const t of templates) {
+    const name = t.name.toUpperCase().replace(/\s+/g, " ").trim();
+    if (name.length < 3 || !spaced.startsWith(name + " ")) continue;
+    if (!best || name.length > best.name.length) best = t;
+  }
+  return best;
+}
+
 function uid() {
   return Math.random().toString(36).slice(2);
 }
@@ -145,14 +169,20 @@ export function MarginCalculatorClient({
       return;
     }
 
-    const newLines: LineItem[] = result.rows.map((row) => ({
-      id: uid(),
-      item_id: "",
-      custom_name: row.name,
-      qty: row.qty,
-      override_rate: mapTo === "sell" ? row.rate : null,
-      cost_override: mapTo === "cost" ? row.rate : null,
-    }));
+    // A row that matches a catalog product becomes a catalog row, so its
+    // purchase price and commission category come from the catalog; the PDF's
+    // rate is kept as an override. Unmatched rows stay free text.
+    const newLines: LineItem[] = result.rows.map((row) => {
+      const t = matchTemplate(row.name, templates);
+      return {
+        id: uid(),
+        item_id: t?.id ?? "",
+        custom_name: t ? "" : row.name,
+        qty: row.qty,
+        override_rate: mapTo === "sell" ? row.rate : null,
+        cost_override: mapTo === "cost" ? row.rate : null,
+      };
+    });
 
     if (newLines.length > 0) {
       setLines((prev) => {
@@ -234,30 +264,47 @@ export function MarginCalculatorClient({
   const reportTotalSales = reportRows.reduce((s, l) => s + l.revenue, 0);
   const reportTotalProfit = reportTotalSales - reportTotalCost;
   const reportTotalProfitPct = reportTotalSales > 0 ? (reportTotalProfit / reportTotalSales) * 100 : 0;
+  // A row with no purchase price has no known profit. Counting its cost as 0
+  // printed it, and the total, as 100% profit.
+  const missingCostCount = reportRows.filter((l) => l.cost == null).length;
 
   const inr = (v: number) =>
     new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: 2 }).format(v);
+
+  // One report row's money columns, "—" wherever the purchase price is unknown.
+  function reportCells(l: (typeof computed)[number]) {
+    if (l.cost == null || l.costTotal == null) {
+      return { cost: "—", costVal: "—", profit: "—", profitPct: "—", pColor: "#71717a", pBg: "transparent" };
+    }
+    const profit = l.revenue - l.costTotal;
+    const pct = l.revenue > 0 ? (profit / l.revenue) * 100 : 0;
+    return {
+      cost: inr(l.cost),
+      costVal: inr(l.costTotal),
+      profit: inr(profit),
+      profitPct: `${pct.toFixed(1)}%`,
+      pColor: pct >= 35 ? "#1a7a2e" : pct >= 20 ? "#9a7d00" : "#c0392b",
+      pBg: pct >= 35 ? "#e7f4ea" : pct >= 20 ? "#fdf6e3" : "#fdecea",
+    };
+  }
+  const totalProfitCell = missingCostCount > 0 ? "—" : inr(reportTotalProfit);
+  const totalProfitPctCell = missingCostCount > 0 ? "—" : `${reportTotalProfitPct.toFixed(1)}%`;
 
   // Build a clean printable report in a new window (Save as PDF or print)
   function printReport() {
     const rowsHtml = reportRows
       .map((l, i) => {
-        const cost = l.cost ?? 0;
-        const costVal = l.costTotal ?? 0;
-        const profit = l.revenue - costVal;
-        const profitPct = l.revenue > 0 ? (profit / l.revenue) * 100 : 0;
-        const pColor = profitPct >= 35 ? "#1a7a2e" : profitPct >= 20 ? "#9a7d00" : "#c0392b";
-        const pBg = profitPct >= 35 ? "#e7f4ea" : profitPct >= 20 ? "#fdf6e3" : "#fdecea";
+        const c = reportCells(l);
         return `<tr>
           <td class="c">${i + 1}</td>
           <td>${lineName(l).replace(/</g, "&lt;")}</td>
           <td class="c">${l.qty}</td>
-          <td class="r">${inr(cost)}</td>
+          <td class="r">${c.cost}</td>
           <td class="r">${inr(l.sell)}</td>
-          <td class="r">${inr(costVal)}</td>
+          <td class="r">${c.costVal}</td>
           <td class="r">${inr(l.revenue)}</td>
-          <td class="r" style="color:${pColor}">${inr(profit)}</td>
-          <td class="r" style="color:${pColor};background:${pBg};font-weight:600">${profitPct.toFixed(1)}%</td>
+          <td class="r" style="color:${c.pColor}">${c.profit}</td>
+          <td class="r" style="color:${c.pColor};background:${c.pBg};font-weight:600">${c.profitPct}</td>
         </tr>`;
       })
       .join("");
@@ -297,8 +344,8 @@ export function MarginCalculatorClient({
           <td colspan="5" class="r">TOTAL</td>
           <td class="r">${inr(reportTotalCost)}</td>
           <td class="r">${inr(reportTotalSales)}</td>
-          <td class="r">${inr(reportTotalProfit)}</td>
-          <td class="r">${reportTotalProfitPct.toFixed(1)}%</td>
+          <td class="r">${totalProfitCell}</td>
+          <td class="r">${totalProfitPctCell}</td>
         </tr></tfoot>
       </table>
       ${totalCommission > 0
@@ -686,6 +733,14 @@ export function MarginCalculatorClient({
             </div>
           </div>
 
+          {missingCostCount > 0 && (
+            <p className="rounded-md border border-amber-500/25 bg-amber-950/10 px-3 py-2 text-sm text-amber-400">
+              {missingCostCount === 1 ? "1 item has" : `${missingCostCount} items have`} no purchase price, so
+              their profit can&apos;t be worked out. Enter the purchase price above, or add a cost price to
+              the product in the price list.
+            </p>
+          )}
+
           {/* Light themed, screenshot-friendly */}
           <div className="overflow-x-auto rounded-lg border border-zinc-300 bg-white text-zinc-900">
             <div className="flex items-start justify-between gap-4 px-4 pt-4">
@@ -714,24 +769,19 @@ export function MarginCalculatorClient({
               </thead>
               <tbody>
                 {reportRows.map((l, i) => {
-                  const cost = l.cost ?? 0;
-                  const costVal = l.costTotal ?? 0;
-                  const profit = l.revenue - costVal;
-                  const profitPct = l.revenue > 0 ? (profit / l.revenue) * 100 : 0;
-                  const pColor = profitPct >= 35 ? "#1a7a2e" : profitPct >= 20 ? "#9a7d00" : "#c0392b";
-                  const pBg = profitPct >= 35 ? "#e7f4ea" : profitPct >= 20 ? "#fdf6e3" : "#fdecea";
+                  const c = reportCells(l);
                   return (
                     <tr key={l.id} className="border-t border-zinc-200">
                       <td className="px-2 py-1.5 text-center text-zinc-500">{i + 1}</td>
                       <td className="px-2 py-1.5 font-medium">{lineName(l)}</td>
                       <td className="px-2 py-1.5 text-center tabular-nums">{l.qty}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums">{inr(cost)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">{c.cost}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{inr(l.sell)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums">{inr(costVal)}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums">{c.costVal}</td>
                       <td className="px-2 py-1.5 text-right tabular-nums">{inr(l.revenue)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums" style={{ color: pColor }}>{inr(profit)}</td>
-                      <td className="px-2 py-1.5 text-right tabular-nums font-semibold" style={{ color: pColor, background: pBg }}>
-                        {profitPct.toFixed(1)}%
+                      <td className="px-2 py-1.5 text-right tabular-nums" style={{ color: c.pColor }}>{c.profit}</td>
+                      <td className="px-2 py-1.5 text-right tabular-nums font-semibold" style={{ color: c.pColor, background: c.pBg }}>
+                        {c.profitPct}
                       </td>
                     </tr>
                   );
@@ -742,8 +792,8 @@ export function MarginCalculatorClient({
                   <td colSpan={5} className="px-2 py-2 text-right">TOTAL</td>
                   <td className="px-2 py-2 text-right tabular-nums">{inr(reportTotalCost)}</td>
                   <td className="px-2 py-2 text-right tabular-nums">{inr(reportTotalSales)}</td>
-                  <td className="px-2 py-2 text-right tabular-nums">{inr(reportTotalProfit)}</td>
-                  <td className="px-2 py-2 text-right tabular-nums">{reportTotalProfitPct.toFixed(1)}%</td>
+                  <td className="px-2 py-2 text-right tabular-nums">{totalProfitCell}</td>
+                  <td className="px-2 py-2 text-right tabular-nums">{totalProfitPctCell}</td>
                 </tr>
               </tfoot>
             </table>
