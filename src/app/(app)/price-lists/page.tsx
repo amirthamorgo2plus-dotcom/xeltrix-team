@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { getMyMembership } from "@/lib/data";
+import { fetchAll } from "@/lib/fetch-all";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/empty-state";
 import { CsvUpload } from "./csv-upload";
@@ -16,9 +17,12 @@ export default async function PriceListsPage({
 
   const supabase = await createClient();
 
-  const [{ data: customers }, { data: templates }] = await Promise.all([
+  const [{ data: customers }, templates] = await Promise.all([
     supabase.from("leads").select("id, company_name").eq("team_id", teamId).order("company_name").limit(500),
-    supabase.from("opportunity_templates").select("id, name, sku, rate, unit").eq("team_id", teamId).eq("active", true).order("name").limit(500),
+    // Every active product, not the first 500 by name (that cut off the X- range).
+    fetchAll<{ id: string; name: string; sku: string | null; rate: number | null; unit: string | null }>((from, to) =>
+      supabase.from("opportunity_templates").select("id, name, sku, rate, unit").eq("team_id", teamId).eq("active", true).order("name").range(from, to)
+    ),
   ]);
 
   const selectedCustomerId = sp.customer_id ?? customers?.[0]?.id ?? null;

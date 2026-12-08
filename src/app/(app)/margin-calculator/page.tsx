@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { getMyMembership, getTeamSettings } from "@/lib/data";
+import { fetchAll } from "@/lib/fetch-all";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MarginCalculatorClient } from "./margin-calculator-client";
 
@@ -12,8 +13,12 @@ export default async function MarginCalculatorPage() {
   const teamId = m?.team_id ?? "00000000-0000-0000-0000-000000000000";
 
   const supabase = await createClient();
-  const [{ data: templates }, { data: customers }, { data: priceLists }, { data: referralCustomers }, { data: allOpps }, { data: referrersList }, settings] = await Promise.all([
-    supabase.from("opportunity_templates").select("id, name, sku, rate, cost_price, unit").eq("team_id", teamId).eq("active", true).order("name").limit(500),
+  const [templates, { data: customers }, { data: priceLists }, { data: referralCustomers }, { data: allOpps }, { data: referrersList }, settings] = await Promise.all([
+    // Every active product: a 500-row cap, sorted by name, silently dropped the
+    // end of the alphabet (the X- range), so those items had no purchase price.
+    fetchAll<{ id: string; name: string; sku: string | null; rate: number | null; cost_price: number | null; unit: string | null }>((from, to) =>
+      supabase.from("opportunity_templates").select("id, name, sku, rate, cost_price, unit").eq("team_id", teamId).eq("active", true).order("name").range(from, to)
+    ),
     // leads table: columns are id, name (NOT company_name), latitude, longitude
     supabase.from("leads").select("id, name, latitude, longitude").eq("team_id", teamId).order("name").limit(2000),
     supabase.from("customer_price_lists").select("lead_id, item_id, custom_rate").eq("team_id", teamId),
@@ -77,7 +82,7 @@ export default async function MarginCalculatorPage() {
         </CardHeader>
         <CardContent>
           <MarginCalculatorClient
-            templates={templates ?? []}
+            templates={templates}
             customers={customerRows}
             priceLists={priceLists ?? []}
             referralCustomers={referralRows}
