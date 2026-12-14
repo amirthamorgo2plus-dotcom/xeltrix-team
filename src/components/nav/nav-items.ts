@@ -32,6 +32,7 @@ import {
   Sparkles,
   FlaskConical,
   MessageSquareHeart,
+  HardHat,
   type LucideIcon,
 } from "lucide-react";
 
@@ -122,6 +123,7 @@ export const NAV_ITEMS: NavItem[] = [
     children: [
       { href: "/price-lists", label: "Customer Price Lists", icon: ListChecks, adminOnly: true },
       { href: "/margin-calculator", label: "Margin Calculator", icon: Calculator },
+      { href: "/manpower-rate", label: "Manpower Rate", icon: HardHat },
     ],
   },
 
