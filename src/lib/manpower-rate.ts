@@ -74,20 +74,27 @@ export type RateBreakdown = {
   rateInclGst: number;
   /** Salary entered is below the minimum wage: the allowance came out negative. */
   belowMinimum: boolean;
+  /** ESI is switched on but this worker's gross is above the ESI ceiling. */
+  outsideEsi: boolean;
 };
 
 const pct = (base: number, p: number) => (base * p) / 100;
 
 export function computeRate(minWage: number, salary: number, s: RateSettings): RateBreakdown {
   const pfEmployee = pct(minWage, RATES.pfEmployee);
-  const esiEmployee = s.includeEsi ? pct(minWage, RATES.esiEmployee) : 0;
+  const esiIfCovered = s.includeEsi ? pct(minWage, RATES.esiEmployee) : 0;
   // Deductions depend only on the minimum wage, so in-hand inverts exactly.
+  // ESI is per worker: above the ceiling none is due, so a supervisor on
+  // 23,000 carries none while the housekeeping staff beside them do.
+  const grossIfCovered = s.salaryIs === "gross" ? salary : salary + pfEmployee + esiIfCovered;
+  const esiCovered = s.includeEsi && grossIfCovered <= ESI_GROSS_CEILING;
+  const esiEmployee = esiCovered ? esiIfCovered : 0;
   const gross = s.salaryIs === "gross" ? salary : salary + pfEmployee + esiEmployee;
   const inHand = gross - pfEmployee - esiEmployee;
 
   const pfEmployer = pct(minWage, RATES.pfEmployer);
   const pfProvision = pct(minWage, RATES.pfProvision);
-  const esiEmployer = s.includeEsi ? pct(minWage, RATES.esiEmployer) : 0;
+  const esiEmployer = esiCovered ? pct(minWage, RATES.esiEmployer) : 0;
   const bonus = pct(minWage, RATES.bonus);
   const leaveWages = pct(gross, RATES.leaveOnGross);
   const gratuity = pct(minWage, RATES.gratuity);
@@ -123,6 +130,7 @@ export function computeRate(minWage: number, salary: number, s: RateSettings): R
     gst,
     rateInclGst: rateBeforeGst + gst,
     belowMinimum: gross < minWage,
+    outsideEsi: s.includeEsi && !esiCovered,
   };
 }
 

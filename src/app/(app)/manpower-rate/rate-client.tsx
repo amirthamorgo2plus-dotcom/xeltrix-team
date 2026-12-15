@@ -10,6 +10,7 @@ import {
   type RateSettings,
   type WageCode,
 } from "@/lib/manpower-rate";
+import { parseEnquiry } from "@/lib/manpower-message";
 
 type Role = {
   id: string;
@@ -50,6 +51,55 @@ export function RateClient() {
   const [lwf, setLwf] = useState(String(DEFAULTS.labourWelfareFund));
   const [servicePct, setServicePct] = useState(String(DEFAULTS.serviceChargePct));
   const [customer, setCustomer] = useState("");
+  // Site details from the customer's message, shown on the printout.
+  const [details, setDetails] = useState({ address: "", dutyHours: "", billing: "" });
+  const [message, setMessage] = useState("");
+  const [readingImage, setReadingImage] = useState(false);
+  const [messageNotes, setMessageNotes] = useState<string[]>([]);
+
+  function fillFromMessage(text: string) {
+    const e = parseEnquiry(text);
+    setMessageNotes(e.warnings);
+    if (e.customer) setCustomer(e.customer);
+    setDetails({ address: e.address, dutyHours: e.dutyHours, billing: e.billing });
+    if (e.roles.length > 0) {
+      setRoles(
+        e.roles.map((r) => ({
+          ...newRole(r.name),
+          wageCode: r.skilled ? "skilled" : "unskilled",
+          salary: String(r.salary),
+          persons: String(r.persons),
+        }))
+      );
+    }
+  }
+
+  // A screenshot is turned into text in the browser, then put in the box so a
+  // misread number can be fixed before filling in.
+  async function readImage(file: File) {
+    setReadingImage(true);
+    setMessageNotes([]);
+    try {
+      const { createWorker } = await import("tesseract.js");
+      const worker = await createWorker("eng");
+      const { data } = await worker.recognize(file);
+      await worker.terminate();
+      setMessage(data.text);
+      fillFromMessage(data.text);
+    } catch (err) {
+      setMessageNotes([`Couldn't read the screenshot (${String(err)}). Paste the message text instead.`]);
+    } finally {
+      setReadingImage(false);
+    }
+  }
+
+  function onMessagePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    const image = [...e.clipboardData.items].find((i) => i.type.startsWith("image/"))?.getAsFile();
+    if (image) {
+      e.preventDefault();
+      readImage(image);
+    }
+  }
 
   const settings: RateSettings = {
     salaryIs,
@@ -71,7 +121,7 @@ export function RateClient() {
   const monthlyBefore = priced.reduce((s, p) => s + Math.round(p.b.rateBeforeGst) * p.persons, 0);
   const monthlyIncl = priced.reduce((s, p) => s + Math.round(p.b.rateInclGst) * p.persons, 0);
   const totalPersons = priced.reduce((s, p) => s + p.persons, 0);
-  const overEsiCeiling = includeEsi && priced.some((p) => p.b.gross > ESI_GROSS_CEILING);
+  const outsideEsi = priced.filter((p) => p.b.outsideEsi);
 
   function printSheet() {
     const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -87,6 +137,11 @@ export function RateClient() {
       })
       .join("");
     const date = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+    const site = [
+      details.address && `Site: ${esc(details.address)}`,
+      details.dutyHours && `Duty: ${esc(details.dutyHours)}`,
+      details.billing && `Billing: ${esc(details.billing)}`,
+    ].filter(Boolean).join(" &nbsp;•&nbsp; ");
     const html = `<!doctype html><html><head><meta charset="utf-8"><title>Manpower rates${customer ? ` — ${esc(customer)}` : ""}</title>
     <style>
       body { font-family: Arial, Helvetica, sans-serif; margin: 24px; color: #1a1a1a; }
@@ -104,7 +159,7 @@ export function RateClient() {
     </style></head><body>
       <div class="k">Per person per month (₹)</div>
       <h1>How each rate is built</h1>
-      <div class="meta">${customer ? `Customer: <b>${esc(customer)}</b> &nbsp;•&nbsp; ` : ""}Xeltrix Chemicals Private Limited &nbsp;•&nbsp; ${date}</div>
+      <div class="meta">${customer ? `Customer: <b>${esc(customer)}</b> &nbsp;•&nbsp; ` : ""}Xeltrix Chemicals Private Limited &nbsp;•&nbsp; ${date}${site ? `<br>${site}` : ""}</div>
       <table><thead><tr><th>Component</th>${head}</tr></thead><tbody>${body}</tbody></table>
       <p class="note">PF (employer and employee), ESI (employer and employee), bonus and gratuity are calculated on the minimum wage (Basic + VDA); leave wages on gross salary.</p>
       <script>window.onload = () => window.print();</script>
@@ -117,6 +172,63 @@ export function RateClient() {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Fill from the customer's WhatsApp message or a screenshot of it */}
+      <div className="flex flex-col gap-2 rounded-xl border border-dashed border-zinc-700 p-3">
+        <p className="text-sm font-medium text-zinc-300">Fill from customer message</p>
+        <textarea
+          rows={4}
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          onPaste={onMessagePaste}
+          placeholder={"Paste the message, or a screenshot of it (Ctrl+V).\nName: …\nTTL Manpower: 4 +1\nWork: Housekeeping\nQuote: Gents - 18500 /- Female : 17500 /- Supervisor - 23000/-"}
+          className={`${inputCls} font-mono text-xs`}
+          disabled={readingImage}
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => fillFromMessage(message)}
+            disabled={!message.trim() || readingImage}
+            className="rounded-md px-3 py-1.5 text-sm font-medium disabled:opacity-40"
+            style={{ background: "#b5c76a", color: "#1a1a1a" }}
+          >
+            Fill in
+          </button>
+          <label className="cursor-pointer rounded-md border border-zinc-600 px-3 py-1.5 text-sm text-zinc-300 hover:border-[#b5c76a]/50 hover:text-[#b5c76a]">
+            {readingImage ? "⏳ Reading screenshot…" : "📷 Upload screenshot"}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              disabled={readingImage}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) readImage(f);
+                e.target.value = "";
+              }}
+            />
+          </label>
+          <span className="text-xs text-zinc-600">Replaces the roles below. Check the numbers after a screenshot.</span>
+        </div>
+        {messageNotes.map((n) => (
+          <p key={n} className="text-xs text-amber-400">{n}</p>
+        ))}
+        {(details.address || details.dutyHours || details.billing) && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[2fr_1fr_1fr]">
+            {([
+              ["address", "Site address"],
+              ["dutyHours", "Duty hours"],
+              ["billing", "Billing"],
+            ] as const).map(([k, label]) => (
+              <label key={k} className="flex flex-col gap-1 text-xs text-zinc-400">
+                {label} (printed)
+                <input className={inputCls} value={details[k]} onChange={(e) => setDetails((d) => ({ ...d, [k]: e.target.value }))} />
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Shared settings */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(10rem,1fr)_minmax(13rem,1fr)_16rem_auto]">
         <label className="flex flex-col gap-1 text-xs text-zinc-400">
@@ -250,10 +362,10 @@ export function RateClient() {
           minimum wage for its wage code, so the allowance is negative. Pay at least the minimum wage.
         </p>
       )}
-      {overEsiCeiling && (
-        <p className="rounded-md border border-amber-500/25 bg-amber-950/10 px-3 py-2 text-sm text-amber-400">
-          A gross salary is above ₹{inr(ESI_GROSS_CEILING)}, where ESI is normally not payable. Untick Include ESI if
-          these workers are outside ESI.
+      {outsideEsi.length > 0 && (
+        <p className="rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-400">
+          No ESI for {outsideEsi.map((p) => p.role.name || "a role").join(", ")}: gross is above ₹
+          {inr(ESI_GROSS_CEILING)}, where ESI is not payable.
         </p>
       )}
 
